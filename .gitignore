@@ -1,0 +1,7 @@
+/config.php
+/data/
+/logs/
+*.sqlite
+*.sqlite-*
+*.enc
+key.bin
