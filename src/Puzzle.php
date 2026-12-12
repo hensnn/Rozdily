@@ -23,8 +23,14 @@ final class Puzzle
             'style_label' => Maker::STYLES[$p['style']][0] ?? $p['style'],
             'mono' => Maker::STYLES[$p['style']][2] ?? false,
             'level_label' => Maker::LEVELS[$p['difficulty']][0] ?? $p['difficulty'],
-            'count' => (int)$p['diff_count'],
+            'count' => (int)$p['diff_count'], 'v' => self::ver($p),
         ];
+    }
+
+    /** Značka verze obrazů: po změně rozdílů se změní, aby prohlížeč nesáhl po starém druhém obrazu. */
+    public static function ver(array $p): string
+    {
+        return substr(md5((string)$p['diffs_json']), 0, 8);
     }
 
     /**
@@ -143,6 +149,9 @@ final class Puzzle
             'my_attempts' => count(array_filter($mine, fn($a) => $a['status'] !== 'active')),
             'active' => $active,
             'can_delete' => $u['is_admin'] || (int)$p['created_by'] === $u['id'],
+            'can_edit' => (bool)$u['is_admin'],
+            'can_raise' => is_file(Maker::dir($id) . '/src.jpg'),
+            'games' => count($att),
         ];
     }
 
@@ -181,6 +190,34 @@ final class Puzzle
         usort($rows, fn($a, $b) => [$b['gold'], $b['silver'], $b['bronze'], $b['done']] <=> [$a['gold'], $a['silver'], $a['bronze'], $a['done']]
             ?: strcasecmp($a['user'], $b['user']));
         return ['rows' => $rows, 'puzzles' => (int)Db::val("SELECT COUNT(*) FROM puzzles WHERE status='ready'"), 'mode' => $mode];
+    }
+
+    /**
+     * Správce upravuje název, popis a počet rozdílů. Změna počtu přepíše druhý obraz
+     * a smaže dosavadní hry obrazu (jejich nálezy by novým rozdílům neodpovídaly).
+     */
+    public static function update(int $id, array $in): void
+    {
+        $p = self::ready($id);
+        $clean = fn(string $k, int $max) => mb_substr(trim(preg_replace('/\s+/u', ' ', (string)($in[$k] ?? $p[$k])) ?? ''), 0, $max);
+        $title = $clean('title', 60);
+        if ($title === '') {
+            throw new InvalidArgumentException('Obraz musí mít název.');
+        }
+        $n = (int)($in['count'] ?? $p['diff_count']);
+        $diffs = $n === (int)$p['diff_count'] ? null : Maker::recount($p, $n);
+        Db::run('UPDATE puzzles SET title=?, theme_text=? WHERE id=?', [$title, $clean('theme_text', 200), $id]);
+        if ($diffs === null) {
+            return;
+        }
+        $gen = json_decode((string)$p['gen_json'], true) ?: [];
+        $gen['log'][] = 'správce změnil počet rozdílů z ' . (int)$p['diff_count'] . ' na ' . count($diffs);
+        $gen['diffs'] = $diffs;
+        Db::tx(function () use ($id, $diffs, $gen) {
+            Db::run('DELETE FROM attempts WHERE puzzle_id=?', [$id]);
+            Db::run('UPDATE puzzles SET diff_count=?, diffs_json=?, gen_json=? WHERE id=?',
+                [count($diffs), json_encode($diffs), json_encode($gen, JSON_UNESCAPED_UNICODE), $id]);
+        });
     }
 
     public static function delete(array $u, int $id): void

@@ -194,7 +194,7 @@ final class Maker
         $S = self::SIZE;
         $a = Img::square($a, $S);
         $b = Img::square($b, $S);
-        $r = Img::diffRegions($a, $b, (int)Settings::get('diff_threshold'), self::MAX_COUNT);
+        $r = Img::diffRegions($a, $b, (int)Settings::get('diff_threshold'), $p['count']);
         if (!$r['ok']) {
             throw new InvalidArgumentException($r['reason'] === 'repaint'
                 ? 'Obrazy se liší skoro všude. Druhý obraz musí být úpravou prvního se zachovaným zbytkem; zkuste úpravu vygenerovat znovu.'
@@ -215,12 +215,61 @@ final class Maker
         mkdir($dir, 0770, true);
         file_put_contents("$dir/base.png", Img::png($a));
         file_put_contents("$dir/work.png", Img::png($work));
+        imagejpeg($b, "$dir/src.jpg", 92);   // předloha druhého obrazu: správce podle ní může počet rozdílů přepočítat
         self::finalize($dir);
-        $log = ['import dvojice obrazů: nalezeno ' . count($diffs) . ' rozdílů' . ($r['dropped'] ? ", dalších {$r['dropped']} drobných či nadbytečných změn vynecháno" : '')];
+        $log = ['import dvojice obrazů: objednáno ' . $p['count'] . ', nalezeno ' . count($diffs) . ' rozdílů' . ($r['dropped'] ? ", dalších {$r['dropped']} drobných či nadbytečných změn vynecháno" : '')];
         Db::run("UPDATE puzzles SET status='ready', diff_count=?, diffs_json=?, gen_json=? WHERE id=?",
             [count($diffs), json_encode($diffs), json_encode(['stage' => 'import', 'diffs' => $diffs, 'log' => $log], JSON_UNESCAPED_UNICODE), $id]);
-        return ['id' => $id, 'status' => 'ready', 'found' => count($diffs), 'dropped' => $r['dropped'],
+        return ['id' => $id, 'status' => 'ready', 'found' => count($diffs), 'want' => $p['count'], 'dropped' => $r['dropped'],
                 'title' => (string)Db::val('SELECT title FROM puzzles WHERE id=?', [$id])];
+    }
+
+    /**
+     * Správce mění počet rozdílů hotového obrazu. Vrací nové rozdíly a přepíše druhý obraz.
+     *  - importovaná dvojice s uloženou předlohou: rozdíly se najdou znovu, tentokrát přesně $n nejvýraznějších
+     *    (hledá se i při nižším prahu citlivosti);
+     *  - ostatní obrazy: počet lze jen snížit, nejmenší rozdíly se z druhého obrazu odstraní.
+     */
+    public static function recount(array $p, int $n): array
+    {
+        if ($n < 1 || $n > self::MAX_COUNT) {
+            throw new InvalidArgumentException('Počet rozdílů musí být 1 až ' . self::MAX_COUNT . '.');
+        }
+        @set_time_limit(120);
+        $S = self::SIZE;
+        $dir = self::dir((int)$p['id']);
+        $a = Img::load("$dir/a.jpg");
+        $old = json_decode((string)$p['diffs_json'], true) ?: [];
+        $work = Img::crop($a, 0, 0, $S, $S);
+        $diffs = [];
+        if (is_file("$dir/src.jpg")) {
+            $src = Img::load("$dir/src.jpg");
+            $r = Img::diffRegions($a, $src, (int)Settings::get('diff_threshold'), $n, true);
+            $found = $r['ok'] ? count($r['regions']) : 0;
+            if ($found < $n) {
+                throw new InvalidArgumentException("V obrazech se mi podařilo najít nejvýše $found rozdílů.");
+            }
+            foreach ($r['regions'] as $box) {
+                Img::blend($work, 0, 0, $src, $r['mask'], $box);
+                $diffs[] = ['x' => round($box[0] / $S, 4), 'y' => round($box[1] / $S, 4), 'w' => round($box[2] / $S, 4), 'h' => round($box[3] / $S, 4)];
+            }
+        } else {
+            if ($n >= count($old)) {
+                throw new InvalidArgumentException('U tohoto obrazu lze počet rozdílů jen snížit (nejvýše na ' . (count($old) - 1) . ').');
+            }
+            usort($old, fn($x, $y) => $y['w'] * $y['h'] <=> $x['w'] * $x['h']);
+            $diffs = array_slice($old, 0, $n);
+            $b = Img::load("$dir/b.jpg");
+            foreach ($diffs as $d) {
+                $x0 = max(0, (int)floor($d['x'] * $S) - 12);
+                $y0 = max(0, (int)floor($d['y'] * $S) - 12);
+                $x1 = min($S, (int)ceil(($d['x'] + $d['w']) * $S) + 12);
+                $y1 = min($S, (int)ceil(($d['y'] + $d['h']) * $S) + 12);
+                imagecopy($work, $b, $x0, $y0, $x0, $y0, $x1 - $x0, $y1 - $y0);
+            }
+        }
+        imagejpeg($work, "$dir/b.jpg", 90);
+        return $diffs;
     }
 
     /** Rozpracované a právě nepovedené objednávky hráče. */

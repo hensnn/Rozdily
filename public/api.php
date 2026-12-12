@@ -130,6 +130,9 @@ Http::run(function () {
         case 'key_test':
             return Gemini::test();
 
+        case 'puzzle_update':
+            Puzzle::update($int('id'), $in);
+            return Puzzle::detail($u, $int('id'));
         case 'admin_puzzles':
             return ['puzzles' => Puzzle::adminList()];
     }

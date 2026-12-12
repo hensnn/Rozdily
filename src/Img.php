@@ -180,100 +180,48 @@ final class Img
     }
 
     /**
-     * Najde všechny rozdíly mezi dvěma celými obrazy stejné velikosti (import dvojice vytvořené bokem).
-     * Vrací ['ok'=>true, 'regions'=>[[x,y,w,h], …] (nejvýše $max největších), 'mask'=>GdImage, 'dropped'=>počet vynechaných]
+     * Najde rozdíly mezi dvěma celými obrazy stejné velikosti (import dvojice vytvořené bokem).
+     * $want = kolik rozdílů v obrazech má být: vrátí se nejvýše tolik nejvýraznějších oblastí, zbytek je šum.
+     * $hard = hledat i při nižším prahu, dokud se jich nenajde $want (jen na výslovné přání správce).
+     * Vrací ['ok'=>true, 'regions'=>[[x,y,w,h], …], 'mask'=>GdImage, 'dropped'=>počet vynechaných]
      * nebo ['ok'=>false, 'reason'=>'none|repaint'].
      */
-    public static function diffRegions(GdImage $a, GdImage $b, int $threshold, int $max): array
+    public static function diffRegions(GdImage $a, GdImage $b, int $threshold, int $want, bool $hard = false): array
     {
         $S = imagesx($a);
         $H = intdiv($S, 2);
         $sa = self::resize($a, $H, $H);
         $sb = self::resize($b, $H, $H);
-        $bin = [];
+        // Jemné rozostření potlačí zrno a posuny o bod, které vzniknou, když model obraz překreslí celý.
+        imagefilter($sa, IMG_FILTER_GAUSSIAN_BLUR);
+        imagefilter($sb, IMG_FILTER_GAUSSIAN_BLUR);
+        $steps = $hard ? [1.0, 0.75, 0.55] : [1.0];
+        $floor = max(10, (int)round($threshold * min($steps)));
+        $dmap = [];
         for ($y = 0; $y < $H; $y++) {
             for ($x = 0; $x < $H; $x++) {
                 $p = imagecolorat($sa, $x, $y);
                 $q = imagecolorat($sb, $x, $y);
-                if (abs((($p >> 16) & 255) - (($q >> 16) & 255)) > $threshold || abs((($p >> 8) & 255) - (($q >> 8) & 255)) > $threshold
-                    || abs(($p & 255) - ($q & 255)) > $threshold) {
-                    $bin[$y * $H + $x] = 1;
+                $d = max(abs((($p >> 16) & 255) - (($q >> 16) & 255)), abs((($p >> 8) & 255) - (($q >> 8) & 255)), abs(($p & 255) - ($q & 255)));
+                if ($d > $floor) {
+                    $dmap[$y * $H + $x] = $d;
                 }
             }
         }
-        if (count($bin) > 0.35 * $H * $H) {
-            return ['ok' => false, 'reason' => 'repaint'];
-        }
-        $f = [];
-        foreach ($bin as $i => $_) {
-            $n = 0;
-            foreach ([-$H - 1, -$H, -$H + 1, -1, 0, 1, $H - 1, $H, $H + 1] as $d) {
-                $n += isset($bin[$i + $d]) ? 1 : 0;
+        $best = null;
+        foreach ($steps as $k) {
+            $r = self::regionsAt($dmap, $H, max(10, (int)round($threshold * $k)));
+            if ($best === null || ($r['ok'] && (!$best['ok'] || count($r['good']) > count($best['good'])))) {
+                $best = $r;
             }
-            if ($n >= 5) {
-                $f[$i] = 1;
+            if ($best['ok'] && count($best['good']) >= $want) {
+                break;
             }
         }
-        // Souvislé oblasti
-        $comps = [];
-        $seen = [];
-        foreach ($f as $start => $_) {
-            if (isset($seen[$start])) {
-                continue;
-            }
-            $stack = [$start];
-            $seen[$start] = 1;
-            $px = [];
-            $x0 = $y0 = PHP_INT_MAX;
-            $x1 = $y1 = -1;
-            while ($stack) {
-                $i = array_pop($stack);
-                $px[] = $i;
-                $x = $i % $H;
-                $y = intdiv($i, $H);
-                $x0 = min($x0, $x); $x1 = max($x1, $x); $y0 = min($y0, $y); $y1 = max($y1, $y);
-                foreach ([$i - 1, $i + 1, $i - $H, $i + $H] as $j) {
-                    if (isset($f[$j]) && !isset($seen[$j]) && abs(($j % $H) - $x) <= 1) {
-                        $seen[$j] = 1;
-                        $stack[] = $j;
-                    }
-                }
-            }
-            if (count($px) >= 10) {
-                $comps[] = ['px' => $px, 'box' => [$x0, $y0, $x1, $y1]];
-            }
+        if (!$best['ok']) {
+            return $best;
         }
-        if (!$comps) {
-            return ['ok' => false, 'reason' => 'none'];
-        }
-        usort($comps, fn($p, $q) => count($q['px']) <=> count($p['px']));
-        $comps = array_slice($comps, 0, 300);
-        // Úlomky ležící těsně u sebe patří k jedné změně.
-        $gap = 8;
-        do {
-            $merged = false;
-            for ($i = 0; $i < count($comps) && !$merged; $i++) {
-                for ($j = $i + 1; $j < count($comps); $j++) {
-                    [$ax0, $ay0, $ax1, $ay1] = $comps[$i]['box'];
-                    [$bx0, $by0, $bx1, $by1] = $comps[$j]['box'];
-                    if ($bx0 <= $ax1 + $gap && $bx1 >= $ax0 - $gap && $by0 <= $ay1 + $gap && $by1 >= $ay0 - $gap) {
-                        $comps[$i] = ['px' => array_merge($comps[$i]['px'], $comps[$j]['px']),
-                            'box' => [min($ax0, $bx0), min($ay0, $by0), max($ax1, $bx1), max($ay1, $by1)]];
-                        array_splice($comps, $j, 1);
-                        $merged = true;
-                        break;
-                    }
-                }
-            }
-        } while ($merged);
-        usort($comps, fn($p, $q) => count($q['px']) <=> count($p['px']));
-        // Platí jen zřetelné a zároveň rozumně malé změny (obří plocha = překreslené pozadí).
-        $good = array_values(array_filter($comps, fn($c) => count($c['px']) >= 50
-            && max($c['box'][2] - $c['box'][0], $c['box'][3] - $c['box'][1]) <= 0.45 * $H));
-        $keep = array_slice($good, 0, $max);
-        if (!$keep) {
-            return ['ok' => false, 'reason' => 'none'];
-        }
+        $keep = array_slice($best['good'], 0, $want);
         $m = imagecreatetruecolor($H, $H);
         $regions = [];
         foreach ($keep as $c) {
@@ -287,7 +235,91 @@ final class Img
         }
         imagefilter($m, IMG_FILTER_GAUSSIAN_BLUR);
         imagefilter($m, IMG_FILTER_GAUSSIAN_BLUR);
-        return ['ok' => true, 'regions' => $regions, 'mask' => self::resize($m, $S, $S), 'dropped' => count($comps) - count($keep)];
+        return ['ok' => true, 'regions' => $regions, 'mask' => self::resize($m, $S, $S), 'dropped' => $best['total'] - count($keep)];
+    }
+
+    /**
+     * Souvislé oblasti změn při daném prahu, seřazené od nejvýraznější.
+     * $dmap = [index bodu => velikost rozdílu] v mřížce $H × $H.
+     */
+    private static function regionsAt(array $dmap, int $H, int $threshold): array
+    {
+        $bin = array_filter($dmap, fn($d) => $d > $threshold);
+        if (count($bin) > 0.35 * $H * $H) {
+            return ['ok' => false, 'reason' => 'repaint'];
+        }
+        $f = [];
+        foreach ($bin as $i => $_) {
+            $n = 0;
+            foreach ([-$H - 1, -$H, -$H + 1, -1, 0, 1, $H - 1, $H, $H + 1] as $d) {
+                $n += isset($bin[$i + $d]) ? 1 : 0;
+            }
+            if ($n >= 5) {
+                $f[$i] = 1;
+            }
+        }
+        $comps = [];
+        $seen = [];
+        foreach ($f as $start => $_) {
+            if (isset($seen[$start])) {
+                continue;
+            }
+            $stack = [$start];
+            $seen[$start] = 1;
+            $px = [];
+            $sum = 0;
+            $x0 = $y0 = PHP_INT_MAX;
+            $x1 = $y1 = -1;
+            while ($stack) {
+                $i = array_pop($stack);
+                $px[] = $i;
+                $sum += $bin[$i];
+                $x = $i % $H;
+                $y = intdiv($i, $H);
+                $x0 = min($x0, $x); $x1 = max($x1, $x); $y0 = min($y0, $y); $y1 = max($y1, $y);
+                foreach ([$i - 1, $i + 1, $i - $H, $i + $H] as $j) {
+                    if (isset($f[$j]) && !isset($seen[$j]) && abs(($j % $H) - $x) <= 1) {
+                        $seen[$j] = 1;
+                        $stack[] = $j;
+                    }
+                }
+            }
+            if (count($px) >= 10) {
+                $comps[] = ['px' => $px, 'sum' => $sum, 'box' => [$x0, $y0, $x1, $y1]];
+            }
+        }
+        if (!$comps) {
+            return ['ok' => false, 'reason' => 'none'];
+        }
+        usort($comps, fn($p, $q) => $q['sum'] <=> $p['sum']);
+        $comps = array_slice($comps, 0, 300);
+        // Úlomky ležící těsně u sebe patří k jedné změně.
+        $gap = 8;
+        do {
+            $merged = false;
+            for ($i = 0; $i < count($comps) && !$merged; $i++) {
+                for ($j = $i + 1; $j < count($comps); $j++) {
+                    [$ax0, $ay0, $ax1, $ay1] = $comps[$i]['box'];
+                    [$bx0, $by0, $bx1, $by1] = $comps[$j]['box'];
+                    if ($bx0 <= $ax1 + $gap && $bx1 >= $ax0 - $gap && $by0 <= $ay1 + $gap && $by1 >= $ay0 - $gap) {
+                        $comps[$i] = ['px' => array_merge($comps[$i]['px'], $comps[$j]['px']), 'sum' => $comps[$i]['sum'] + $comps[$j]['sum'],
+                            'box' => [min($ax0, $bx0), min($ay0, $by0), max($ax1, $bx1), max($ay1, $by1)]];
+                        array_splice($comps, $j, 1);
+                        $merged = true;
+                        break;
+                    }
+                }
+            }
+        } while ($merged);
+        // Pořadí podle výraznosti (plocha × síla změny): skutečná změna je sytá, šum slabý.
+        usort($comps, fn($p, $q) => $q['sum'] <=> $p['sum']);
+        // Platí jen zřetelné a zároveň rozumně malé změny (obří plocha = překreslené pozadí).
+        $good = array_values(array_filter($comps, fn($c) => count($c['px']) >= 50
+            && max($c['box'][2] - $c['box'][0], $c['box'][3] - $c['box'][1]) <= 0.45 * $H));
+        if (!$good) {
+            return ['ok' => false, 'reason' => 'none'];
+        }
+        return ['ok' => true, 'good' => $good, 'total' => count($comps)];
     }
 
     /** Vlepí $edit do $dst na pozici ($dx,$dy) podle masky (bílá = nový obsah). */

@@ -229,7 +229,7 @@ async function viewGallery(alive) {
     const list = d.puzzles.filter(p => filter === 'vse' || (filter === 'nove' && !p.mine && !p.active)
       || (filter === 'moje' && (p.mine || p.active)) || filter === 't:' + p.theme);
     put(grid, list.map(p => h('a', { class: 'tile', href: '#/obraz/' + p.id },
-      h('div', { class: 'th', style: { backgroundImage: `url(img.php?p=${p.id}&s=t)` } }),
+      h('div', { class: 'th', style: { backgroundImage: `url(img.php?p=${p.id}&s=t&v=${p.v})` } }),
       h('div', { class: 'tx' },
         h('h2', {}, p.title),
         h('div', { class: 'meta' },
@@ -285,11 +285,11 @@ async function viewPuzzle(id, alive) {
     h('div', { class: 'head' }, h('a', { class: 'btn quiet', href: '#/' }, '‹ Galerie'), h('h1', {}, p.title)),
     h('div', { class: 'detail' },
       h('div', {},
-        h('div', { class: 'frame', style: { backgroundImage: `url(img.php?p=${p.id}&s=t)` } }),
+        h('div', { class: 'frame', style: { backgroundImage: `url(img.php?p=${p.id}&s=t&v=${p.v})` } }),
         h('p', { class: 'small muted', style: { marginTop: '.6rem' } },
           `${p.style_label} · ${p.level_label.toLowerCase()} obtížnost · ${plural(p.count, 'rozdíl', 'rozdíly', 'rozdílů')}`,
           h('br'), `Vystaveno ${fmtDate(p.created_at)}`, p.creator ? `, objednal(a) ${p.creator}` : '',
-          p.theme_text ? [h('br'), `Zadání: „${p.theme_text}“`] : '')),
+          p.theme_text ? [h('br'), `Popis: „${p.theme_text}“`] : '')),
       h('div', {},
         h('div', { class: 'card' },
           h('p', {}, d.active
@@ -302,7 +302,38 @@ async function viewPuzzle(id, alive) {
           h('button', { class: 'btn danger sm', type: 'button', onclick: async () => {
             if (!confirm(`Opravdu sundat obraz „${p.title}“ z galerie? Zmizí i všechny jeho výsledky.`)) return;
             try { await api('puzzle_delete', { id: p.id }); location.hash = '#/'; } catch (e) { oops(e); }
-          } }, 'Sundat obraz z galerie')))));
+          } }, 'Sundat obraz z galerie')),
+        d.can_edit && editCard(d))));
+}
+
+/* úprava obrazu správcem: název, popis, počet rozdílů */
+function editCard(d) {
+  const p = d.puzzle, max = S.opts.max_count;
+  const title = h('input', { type: 'text', maxlength: '60', required: true, value: p.title });
+  const text = h('input', { type: 'text', maxlength: '200', value: p.theme_text });
+  const count = h('input', { type: 'number', min: '1', max: String(d.can_raise ? max : p.count), step: '1', value: String(p.count), inputmode: 'numeric', style: { maxWidth: '6rem' } });
+  const btn = h('button', { class: 'btn primary', type: 'submit' }, 'Uložit úpravy');
+  return h('form', { class: 'card', style: { marginTop: '1rem' }, onsubmit: async e => {
+    e.preventDefault();
+    const n = Math.round(+count.value);
+    if (!(n >= 1 && n <= max)) return toast(`Počet rozdílů musí být 1 až ${max}.`, true);
+    if (n !== p.count && d.games > 0
+      && !confirm(`Změna počtu rozdílů smaže dosavadní hry a výsledky tohoto obrazu (${d.games}). Pokračovat?`)) return;
+    btn.disabled = true;
+    try {
+      await api('puzzle_update', { id: p.id, title: title.value, theme_text: text.value, count: n });
+      toast('Úpravy uloženy.');
+      render();
+    } catch (err) { oops(err); btn.disabled = false; }
+  } },
+    h('h2', {}, 'Úprava obrazu (správce)'),
+    h('label', { class: 'field' }, h('span', {}, 'Název'), title),
+    h('label', { class: 'field' }, h('span', {}, 'Popis'), text),
+    h('label', { class: 'field' }, h('span', {}, 'Počet rozdílů'), count),
+    h('p', { class: 'small muted' }, d.can_raise
+      ? 'Při změně počtu aplikace oba dodané obrazy porovná znovu a vezme přesně tolik nejvýraznějších rozdílů. Druhý obraz se podle toho přepíše.'
+      : 'U tohoto obrazu lze počet jen snížit: nejmenší rozdíly se z druhého obrazu odstraní.'),
+    h('div', { class: 'row end' }, btn));
 }
 
 /* ------------------------------------------------------------------ hra */
@@ -330,7 +361,7 @@ async function viewGame(pid, alive) {
   put(app, loading('Věším obrazy…'));
   let st = await api('start', { puzzle: pid });
   if (!alive()) return;
-  const urls = ['a', 'b'].map(s => `img.php?p=${pid}&s=${s}`);
+  const urls = ['a', 'b'].map(s => `img.php?p=${pid}&s=${s}&v=${st.v}`);
   await Promise.all(urls.map(preload));
   if (!alive()) return;
 
@@ -724,6 +755,8 @@ async function viewNew(alive, resumeId) {
         put(box, h('div', { class: 'card' }, h('h2', {}, 'Obraz visí v galerii'),
           h('p', {}, `„${r.title}“ · nalezeno ${plural(r.found, 'rozdíl', 'rozdíly', 'rozdílů')}.`,
             r.dropped ? ` Dalších ${r.dropped} drobných nebo nadbytečných změn jsem vynechal; v obraze nejsou.` : ''),
+          r.found < r.want && h('p', { class: 'note' }, `Objednáno bylo ${r.want}, zřetelných rozdílů jsem ale našel jen ${r.found}. `
+            + 'Je-li jich v obrazech opravdu víc, správce může počet upravit v detailu obrazu.'),
           h('p', { class: 'small muted' }, 'Druhý obraz se od prvního liší jen v nalezených místech, zbytek je převzat z prvního obrazu.'),
           h('div', { class: 'row' }, h('a', { class: 'btn primary big', href: '#/obraz/' + r.id }, 'Pustit se do pátrání'), h('a', { class: 'btn', href: '#/' }, 'Do galerie'))));
       } catch (err) {
@@ -755,7 +788,9 @@ async function viewNew(alive, resumeId) {
 
   const modeChips = h('div', { class: 'chips', style: { marginBottom: '1rem' } });
   const tail = h('div', { style: { marginTop: '1rem' } });
+  const countNote = h('p', { class: 'small muted' });
   function drawMode() {
+    countNote.textContent = mode === 'import' ? 'Při importu dvojice: kolik rozdílů druhý obraz obsahuje. Víc se jich nezapočítá.' : '';
     put(modeChips, [['api', 'Namaluje malíř (Gemini API)'], ['import', 'Dodám obrazy sám (import)']].map(([k, l]) =>
       h('button', { type: 'button', class: 'chip' + (mode === k ? ' on' : ''), onclick: () => { mode = k; drawMode(); } }, l)));
     put(prompts);
@@ -776,6 +811,7 @@ async function viewNew(alive, resumeId) {
       h('label', { class: 'field', style: { marginTop: '.8rem' } }, textLabel, text),
       h('h3', {}, 'Provedení'), picker(o.styles, 'style'),
       h('h3', { style: { marginTop: '1rem' } }, 'Počet rozdílů'),
+      countNote,
       h('div', { class: 'stepper' },
         h('button', { class: 'btn', type: 'button', onclick: () => step(-1) }, '−'), out,
         h('button', { class: 'btn', type: 'button', onclick: () => step(1) }, '+')),

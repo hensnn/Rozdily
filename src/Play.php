@@ -200,7 +200,7 @@ final class Play
         }
         $out = [
             'attempt_id' => (int)$a['id'], 'puzzle_id' => (int)$a['puzzle_id'], 'attempt_no' => (int)$a['attempt_no'],
-            'title' => $p['title'],
+            'title' => $p['title'], 'v' => Puzzle::ver($p),
             'status' => $a['status'], 'running' => $a['status'] === 'active' && $a['running_since'] !== null,
             'fresh' => $a['status'] === 'active' && $a['running_since'] === null && (int)$a['elapsed_ms'] === 0 && !$found && !(int)$a['wrong'],
             'elapsed_ms' => self::elapsed($a), 'wrong' => (int)$a['wrong'], 'hints' => (int)$a['hints'],

@@ -244,6 +244,62 @@ $g = $dad->req('start', ['puzzle' => $iid]);
 $dad->req('resume', ['attempt' => $g['attempt_id']]);
 $g = $dad->req('tap', ['attempt' => $g['attempt_id'], 'x' => 700 / 900, 'y' => 150 / 900]);
 ok('importovaný obraz se dá hrát', ($g['hit'] ?? false) === true);
+
+echo "Počet rozdílů při importu a úpravy správce\n";
+$r = $adm->req('gen_import', ['count' => 3] + $order + ['image_a' => $mk(), 'image_b' => $mk($spots)]);
+$cid = (int)($r['id'] ?? 0);
+ok('import bere objednaný počet jako strop (3 z 5 změn)', ($r['found'] ?? 0) === 3 && $r['want'] === 3);
+$dad->req('puzzle_update', ['id' => $cid, 'title' => 'Pokus']);
+ok('hráč obraz upravit nesmí', $dad->code === 403);
+$g = $dad->req('start', ['puzzle' => $cid]);
+$d = $adm->req('puzzle_update', ['id' => $cid, 'title' => '  Sova   moudrá ', 'theme_text' => 'nový popis', 'count' => 3]);
+ok('správce změnil název a popis, hry zůstaly', ($d['puzzle']['title'] ?? '') === 'Sova moudrá' && $d['puzzle']['theme_text'] === 'nový popis'
+    && $d['puzzle']['count'] === 3 && $d['games'] === 1 && $d['can_raise'] === true);
+$v0 = $d['puzzle']['v'];
+$d = $adm->req('puzzle_update', ['id' => $cid, 'count' => 5]);
+$cdiffs = json_decode((string)$pdo->query("SELECT diffs_json FROM puzzles WHERE id=$cid")->fetchColumn(), true) ?: [];
+$covered = 0;
+foreach ($spots as [$x, $y]) {
+    foreach ($cdiffs as $q) {
+        $covered += ($x / 900 >= $q['x'] && $x / 900 <= $q['x'] + $q['w'] && $y / 900 >= $q['y'] && $y / 900 <= $q['y'] + $q['h']) ? 1 : 0;
+    }
+}
+ok('správce zvýšil počet na 5: rozdíly nalezeny znovu, staré hry smazány, verze obrazu změněna',
+    ($d['puzzle']['count'] ?? 0) === 5 && $covered === 5 && $d['games'] === 0 && $d['puzzle']['v'] !== $v0 && $d['puzzle']['title'] === 'Sova moudrá');
+$g = $adm->req('start', ['puzzle' => $cid]);
+ok('hra po úpravě hledá 5 rozdílů', ($g['total'] ?? 0) === 5);
+$adm->req('puzzle_update', ['id' => $cid, 'count' => 9]);
+ok('víc rozdílů, než v obrazech je, nejde nastavit', $adm->code === 422
+    && (int)$pdo->query("SELECT diff_count FROM puzzles WHERE id=$cid")->fetchColumn() === 5);
+$adm->req('puzzle_update', ['id' => $pid, 'count' => 7]);
+ok('u obrazu od malíře nelze počet zvýšit', $adm->code === 422);
+$d = $adm->req('puzzle_update', ['id' => $pid, 'count' => 4]);
+$pd = json_decode((string)$pdo->query("SELECT diffs_json FROM puzzles WHERE id=$pid")->fetchColumn(), true) ?: [];
+$A = imagecreatefromjpeg("$dir/a.jpg");
+$B = imagecreatefromjpeg("$dir/b.jpg");
+$inside = array_fill(0, count($pd), 0);
+$outside = 0;
+for ($y = 0; $y < 1024; $y += 2) {
+    for ($x = 0; $x < 1024; $x += 2) {
+        $a = imagecolorat($A, $x, $y);
+        $c = imagecolorat($B, $x, $y);
+        if (max(abs((($a >> 16) & 255) - (($c >> 16) & 255)), abs((($a >> 8) & 255) - (($c >> 8) & 255)), abs(($a & 255) - ($c & 255))) <= 40) {
+            continue;
+        }
+        $hit = false;
+        foreach ($pd as $i => $q) {
+            if ($x >= ($q['x'] - 0.02) * 1024 && $x <= ($q['x'] + $q['w'] + 0.02) * 1024 && $y >= ($q['y'] - 0.02) * 1024 && $y <= ($q['y'] + $q['h'] + 0.02) * 1024) {
+                $inside[$i]++;
+                $hit = true;
+            }
+        }
+        $outside += $hit ? 0 : 1;
+    }
+}
+ok("snížení na 4: zbylé rozdíly v obraze jsou, odebrané zmizely (odlišných bodů mimo: $outside)",
+    ($d['puzzle']['count'] ?? 0) === 4 && count($pd) === 4 && min($inside) > 20 && $outside === 0 && count($d['board']) === 0);
+$adm->req('puzzle_delete', ['id' => $cid]);
+
 $r = $dad->req('gen_import', $order + ['image_a' => $mk()]);
 ok('import jen prvního obrazu: rozdíly dodělá malíř', ($r['status'] ?? '') === 'generating');
 $jid = (int)$r['id'];
