@@ -268,7 +268,10 @@ final class Maker
                 imagecopy($work, $b, $x0, $y0, $x0, $y0, $x1 - $x0, $y1 - $y0);
             }
         }
+        // Oba obrazy se uloží znovu ze stejných bodů. Kdyby se uložil jen druhý, lišil by se od prvního
+        // i mimo rozdíly: první obraz už jednou kompresí JPEG prošel a druhé uložení ho nepatrně změní.
         imagejpeg($work, "$dir/b.jpg", 90);
+        imagejpeg($a, "$dir/a.jpg", 90);
         return $diffs;
     }
 
