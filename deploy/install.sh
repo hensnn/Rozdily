@@ -40,8 +40,14 @@ else
 fi
 
 echo "🔎 3/5 Připravuji úložiště dat…"
+# Při aktualizaci zůstane vlastníkem dat ten, komu už patří: na serveru může aplikace běžet
+# pod vlastním uživatelem (vlastní PHP pool), a přepsání na www-data by jí vzalo zápis.
+OWNER=""
+[ -d "$WEB/data" ] && OWNER=$(stat -c %U:%G "$WEB/data")
+case "$OWNER" in ""|root:*|UNKNOWN:*|*:UNKNOWN) OWNER=www-data:www-data ;; esac
 mkdir -p "$WEB/data" "$WEB/logs"
-chown -R www-data:www-data "$WEB/data" "$WEB/logs"
+chown -R "$OWNER" "$WEB/data" "$WEB/logs"
+echo "   Data patří uživateli $OWNER."
 chmod 750 "$WEB/data" "$WEB/logs"
 
 echo "🔎 4/5 Nastavuji Caddy…"
