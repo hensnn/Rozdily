@@ -5,6 +5,7 @@ const app = document.getElementById('app');
 const S = { setup: false, user: null, cfg: {}, opts: null, hasKey: false };
 let cleanup = null;
 let renderTok = 0;
+const MIN_PASS = 10;   // nejkratší nové heslo; stejné číslo hlídá server (Auth::MIN_PASS)
 
 /* ------------------------------------------------------------------ pomůcky */
 
@@ -170,6 +171,7 @@ window.addEventListener('hashchange', render);
 function authForm(title, intro, action, button) {
   const name = h('input', { type: 'text', name: 'username', autocomplete: 'username', required: true, maxlength: '24', autocapitalize: 'words' });
   const pass = h('input', { type: 'password', name: 'password', required: true,
+    minlength: action === 'setup' ? String(MIN_PASS) : null,
     autocomplete: action === 'setup' ? 'new-password' : 'current-password' });
   const msg = h('p', { class: 'note err', hidden: true });
   const btn = h('button', { class: 'btn primary big', type: 'submit' }, button);
@@ -847,7 +849,7 @@ async function viewHall(alive) {
 
 function viewAccount() {
   const oldP = h('input', { type: 'password', autocomplete: 'current-password', required: true });
-  const newP = h('input', { type: 'password', autocomplete: 'new-password', required: true, minlength: '4' });
+  const newP = h('input', { type: 'password', autocomplete: 'new-password', required: true, minlength: String(MIN_PASS) });
   const sizes = h('div', { class: 'chips' });
   const drawSizes = () => put(sizes, ['Menší', 'Větší', 'Největší'].map((l, i) =>
     h('button', { type: 'button', class: 'chip' + (prefs.size === i ? ' on' : ''), onclick: () => { prefs.size = i; drawSizes(); } }, l)));
@@ -966,7 +968,7 @@ async function viewAdmin(alive, tab) {
   // Hráči
   const d = await get('users');
   const name = h('input', { type: 'text', maxlength: '24', required: true, autocomplete: 'off' });
-  const pass = h('input', { type: 'text', required: true, minlength: '4', autocomplete: 'off' });
+  const pass = h('input', { type: 'text', required: true, minlength: String(MIN_PASS), autocomplete: 'off' });
   const adm = h('input', { type: 'checkbox' });
   const act = async (a, body) => { try { await api(a, body); render(); } catch (err) { oops(err); } };
   show(
@@ -978,7 +980,7 @@ async function viewAdmin(alive, tab) {
         h('td', {}, u.last_seen ? fmtDate(u.last_seen) : 'ještě nepřišel'),
         h('td', {}, h('div', { class: 'row end' },
           h('button', { class: 'btn sm', type: 'button', onclick: () => {
-            const p = prompt(`Nové heslo pro hráče ${u.name} (aspoň 4 znaky):`);
+            const p = prompt(`Nové heslo pro hráče ${u.name} (aspoň ${MIN_PASS} znaků):`);
             if (p) act('user_update', { id: u.id, password: p });
           } }, 'Nové heslo'),
           u.id !== S.user.id && h('button', { class: 'btn sm', type: 'button', onclick: () => act('user_update', { id: u.id, is_admin: !u.is_admin }) }, u.is_admin ? 'Odebrat správu' : 'Udělat správcem'),

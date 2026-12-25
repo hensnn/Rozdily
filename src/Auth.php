@@ -9,6 +9,7 @@ final class Auth
 {
     private const COOKIE = 'rz_s';
     private const DAYS = 400;
+    private const MIN_PASS = 10;   // platí pro nová a měněná hesla; stejné číslo je v app.js (MIN_PASS)
     private static ?array $user = null;
 
     public static function needsSetup(): bool
@@ -90,8 +91,8 @@ final class Auth
 
     private static function checkPass(string $p): void
     {
-        if (strlen($p) < 4 || strlen($p) > 200) {
-            throw new InvalidArgumentException('Heslo musí mít aspoň 4 znaky.');
+        if (mb_strlen($p) < self::MIN_PASS || strlen($p) > 200) {
+            throw new InvalidArgumentException('Heslo musí mít aspoň ' . self::MIN_PASS . ' znaků.');
         }
     }
 
